@@ -182,6 +182,26 @@ def test_jacobian_pullback_dense_tied_weights_single(single_layer):
     )
 
 
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_pdense_vs_pimplicit_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pmat_dense = PMatDense(generator=generator, examples=loader, layer_collection=lc)
+    pmat_implicit = PMatImplicit(
+        generator=generator, examples=loader, layer_collection=lc
+    )
+
+    dw = random_pvector(layer_collection=lc, device=device)
+
+    torch.testing.assert_close(
+        pmat_dense.mv(dw).to_torch(),
+        pmat_implicit.mv(dw).to_torch(),
+    )
+
+
 def test_jacobian_pushforward_dense_lazy():
     loader, _, parameters, model, function = get_lazy_fullyconnect_task()
 
