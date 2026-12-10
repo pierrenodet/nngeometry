@@ -1,4 +1,5 @@
 from functools import partial
+from weakref import ref
 
 import pytest
 import torch
@@ -1312,6 +1313,24 @@ def test_example_passing():
             PMat_dense.to_torch(),
             (1.0 / tot_examples * sum_mats).to_torch(),
         )
+
+
+def test_jacobian_releases_graph_before_next_batch():
+    loader, lc, _, model, function = get_fullyconnect_onlylast_task()
+    refs = []
+
+    def pack_hook(tensor):
+        packed = tensor.detach()
+        refs.append(ref(packed))
+        return packed
+
+    def forward(*batch):
+        assert all(ref() is None for ref in refs)
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, lambda packed: packed):
+            return function(*batch)
+        assert any(ref() is not None for ref in refs)
+
+    Jacobian(model, loader, forward, layer_collection=lc)
 
 
 def test_shared_parameters():

@@ -1,5 +1,7 @@
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
+from typing import Callable, Concatenate
 
 import torch
 
@@ -25,6 +27,12 @@ def instance_buffer_handles(func):
             _cleanup(self)
 
     return _decorator
+
+
+@dataclass
+class ForwardBatch:
+    output: torch.Tensor
+    backward: Callable[Concatenate[torch.Tensor, ...], None]
 
 
 class TorchHooksJacobianBackend(AbstractBackend):
@@ -107,21 +115,20 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["i_output"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            self._exec_delayed_n_output(n_output)
-            for i in range(n_output):
-                self._buffer["grads"].zero_()
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
-                G += torch.mm(self._buffer["grads"][0].t(), self._buffer["grads"][0])
-                if self.centering:
-                    self._buffer["grad_mean"][i].add_(
-                        self._buffer["grads"][0].sum(dim=0)
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                self._exec_delayed_n_output(n_output)
+                for i in range(n_output):
+                    self._buffer["grads"].zero_()
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
+                    G += torch.mm(
+                        self._buffer["grads"][0].t(), self._buffer["grads"][0]
                     )
+                    if self.centering:
+                        self._buffer["grad_mean"][i].add_(
+                            self._buffer["grads"][0].sum(dim=0)
+                        )
         if self.centering:
             G -= (
                 torch.mm(self._buffer["grad_mean"].t(), self._buffer["grad_mean"])
@@ -155,15 +162,11 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for i in range(n_output):
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
         diag_m = self._buffer["diag_m"] / self._normalization(n_examples)
 
         return diag_m
@@ -205,14 +208,11 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for i in range(n_output):
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
         for d, c in self._buffer["blocks"].values():
             d.div_(self._normalization(n_examples))
             if c is not None:
@@ -248,14 +248,11 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for i in range(n_output):
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
         blocks = {
             m: self._buffer["blocks"][m] / self._normalization(n_examples)
             for m in self._buffer["blocks"].keys()
@@ -309,14 +306,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
         for layer_id in layer_collection.layers.keys():
             self._buffer["blocks"][layer_id][0].div_(n_examples)
             self._buffer["blocks"][layer_id][1].div_(n_examples)
@@ -366,14 +363,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["kpsvd_update"] = "xx"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
 
         for layer_id, _ in layer_collection.layers.items():
             self._buffer["blocks"][layer_id][0].div_(n_examples)
@@ -390,14 +387,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["kpsvd_update"] = "gg"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
         for layer_id in layer_collection.layers.keys():
             self._buffer["blocks"][layer_id][1].div_(n_examples)
             self._buffer["blocks"][layer_id] = (
@@ -439,15 +436,15 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            self._exec_delayed_n_output(n_output)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                self._exec_delayed_n_output(n_output)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
             self._buffer["start"] += d[0].size(0)
         grads = self._buffer["grads"]
         if self.centering:
@@ -488,56 +485,57 @@ class TorchHooksJacobianBackend(AbstractBackend):
             # used in hooks to switch between store/compute
             self.outerloop_switch = True
             bs_outer = d[0].size(0)
-            output_outer, backward_outer = forward(*d)
-            output_outer = output_outer.sum(dim=0)
-            n_output = output_outer.size(-1)
-            self._exec_delayed_n_output(n_output)
+            with forward(*d) as outer:
+                outer.output = outer.output.sum(dim=0)
+                n_output = outer.output.size(-1)
+                self._exec_delayed_n_output(n_output)
 
-            for self._buffer["i_output_outer"] in range(n_output):
-                self.outerloop_switch = True
-                backward_outer(
-                    output_outer[self._buffer["i_output_outer"]],
-                    retain_graph=self._buffer["i_output_outer"] < n_output - 1,
-                )
-                self.outerloop_switch = False
+                for self._buffer["i_output_outer"] in range(n_output):
+                    self.outerloop_switch = True
+                    outer.backward(
+                        outer.output[self._buffer["i_output_outer"]],
+                        retain_graph=self._buffer["i_output_outer"] < n_output - 1,
+                    )
+                    self.outerloop_switch = False
 
-                self._buffer["e_inner"] = 0
-                for i_inner, d in enumerate(loader):
-                    self._buffer["x_inner"] = dict()
-                    if i_inner > i_outer:
-                        break
-                    bs_inner = d[0].size(0)
-                    output_inner, backward_inner = forward(*d)
-                    output_inner = output_inner.sum(dim=0)
-                    for self._buffer["i_output_inner"] in range(n_output):
-                        backward_inner(
-                            output_inner[self._buffer["i_output_inner"]],
-                            retain_graph=self._buffer["i_output_inner"] < n_output - 1,
-                        )
+                    self._buffer["e_inner"] = 0
+                    for i_inner, d in enumerate(loader):
+                        self._buffer["x_inner"] = dict()
+                        if i_inner > i_outer:
+                            break
+                        bs_inner = d[0].size(0)
+                        with forward(*d) as inner:
+                            inner.output = inner.output.sum(dim=0)
+                            for i_output_inner in range(n_output):
+                                self._buffer["i_output_inner"] = i_output_inner
+                                inner.backward(
+                                    inner.output[i_output_inner],
+                                    retain_graph=i_output_inner < n_output - 1,
+                                )
 
-                    # since self._buffer['G'] is a symmetric matrix we only need to
-                    # compute the upper or lower triangle
-                    # => copy block and exclude diagonal
-                    if (
-                        i_inner < i_outer
-                        and self._buffer["i_output_outer"] == n_output - 1
-                    ):
-                        self._buffer["G"][
-                            :,
-                            self._buffer["e_outer"] : self._buffer["e_outer"]
-                            + bs_outer,
-                            :,
-                            self._buffer["e_inner"] : self._buffer["e_inner"]
-                            + bs_inner,
-                        ] += self._buffer["G"][
-                            :,
-                            self._buffer["e_inner"] : self._buffer["e_inner"]
-                            + bs_inner,
-                            :,
-                            self._buffer["e_outer"] : self._buffer["e_outer"]
-                            + bs_outer,
-                        ].permute(2, 3, 0, 1)
-                    self._buffer["e_inner"] += bs_inner
+                        # since self._buffer['G'] is a symmetric matrix we only need to
+                        # compute the upper or lower triangle
+                        # => copy block and exclude diagonal
+                        if (
+                            i_inner < i_outer
+                            and self._buffer["i_output_outer"] == n_output - 1
+                        ):
+                            self._buffer["G"][
+                                :,
+                                self._buffer["e_outer"] : self._buffer["e_outer"]
+                                + bs_outer,
+                                :,
+                                self._buffer["e_inner"] : self._buffer["e_inner"]
+                                + bs_inner,
+                            ] += self._buffer["G"][
+                                :,
+                                self._buffer["e_inner"] : self._buffer["e_inner"]
+                                + bs_inner,
+                                :,
+                                self._buffer["e_outer"] : self._buffer["e_outer"]
+                                + bs_outer,
+                            ].permute(2, 3, 0, 1)
+                        self._buffer["e_inner"] += bs_inner
 
             self._buffer["e_outer"] += bs_outer
         G = self._buffer["G"]
@@ -605,14 +603,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
         diags = {
             l_id: self._buffer["diags"][l_id] / self._normalization(n_examples)
             for l_id in layer_collection.layers.keys()
@@ -655,23 +653,27 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            n_output = output.size(-1)
-            pseudo_loss = 0
-            for i in range(n_output):
-                # TODO reuse instead of reallocating memory
-                self._buffer["Jv"] = torch.zeros(
-                    (1, d[0].size(0)), device=device, dtype=dtype
-                )
-                self._buffer["compute_switch"] = True
-                backward(output[:, i].sum(dim=0), retain_graph=True)
-                pseudo_loss += torch.dot(self._buffer["Jv"][0, :], output[:, i])
+            with forward(*d) as batch:
+                n_output = batch.output.size(-1)
+                pseudo_loss = 0
+                for i in range(n_output):
+                    # TODO reuse instead of reallocating memory
+                    self._buffer["Jv"] = torch.zeros(
+                        (1, d[0].size(0)), device=device, dtype=dtype
+                    )
+                    self._buffer["compute_switch"] = True
+                    batch.backward(batch.output[:, i].sum(dim=0), retain_graph=True)
+                    pseudo_loss += torch.dot(
+                        self._buffer["Jv"][0, :], batch.output[:, i]
+                    )
 
-            self._buffer["compute_switch"] = False
-            with self._unfreeze(parameters):
-                grads = torch.autograd.grad(pseudo_loss, parameters, only_inputs=True)
-                for i_p, p in enumerate(parameters):
-                    mv[p].add_(grads[i_p])
+                self._buffer["compute_switch"] = False
+                with self._unfreeze(parameters):
+                    grads = torch.autograd.grad(
+                        pseudo_loss, parameters, only_inputs=True
+                    )
+                    for i_p, p in enumerate(parameters):
+                        mv[p].add_(grads[i_p])
 
         output_dict = dict()
         for layer_id, layer in layer_collection.layers.items():
@@ -719,19 +721,16 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["compute_switch"] = True
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                # TODO reuse instead of reallocating memory
-                self._buffer["Jv"] = torch.zeros(
-                    (1, d[0].size(0)), device=device, dtype=dtype
-                )
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
-                norm2 += (self._buffer["Jv"] ** 2).sum()
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for i in range(n_output):
+                    # TODO reuse instead of reallocating memory
+                    self._buffer["Jv"] = torch.zeros(
+                        (1, d[0].size(0)), device=device, dtype=dtype
+                    )
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
+                    norm2 += (self._buffer["Jv"] ** 2).sum()
         norm = norm2 / self._normalization(n_examples)
 
         return norm
@@ -755,14 +754,11 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["trace"] = torch.tensor(0.0, device=device)
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                for i in range(n_output):
+                    batch.backward(batch.output[i], retain_graph=i < n_output - 1)
         trace = self._buffer["trace"] / self._normalization(n_examples)
 
         return trace
@@ -797,15 +793,15 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["compute_switch"] = True
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            self._exec_delayed_n_output(n_output)
-            for self._buffer["i_output"] in range(n_output):
-                backward(
-                    output[self._buffer["i_output"]],
-                    retain_graph=self._buffer["i_output"] < n_output - 1,
-                )
+            with forward(*d) as batch:
+                batch.output = batch.output.sum(dim=0)
+                n_output = batch.output.size(-1)
+                self._exec_delayed_n_output(n_output)
+                for self._buffer["i_output"] in range(n_output):
+                    batch.backward(
+                        batch.output[self._buffer["i_output"]],
+                        retain_graph=self._buffer["i_output"] < n_output - 1,
+                    )
             self._buffer["start"] += d[0].size(0)
 
         return FVector(vector_repr=self._buffer["Jv"])
@@ -879,6 +875,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
             for handle in handles:
                 handle.remove()
 
+    @contextmanager
     def _forward(self, modules, *d):
         self._buffer["seen_layer_ids"] = set()
         self._buffer["parameter_to_layer"] = {}
@@ -888,7 +885,10 @@ class TorchHooksJacobianBackend(AbstractBackend):
             self._unfreeze(parameters),
             self._collect_grad_wrt(modules) as grad_wrt,
         ):
-            output = self.function(*d).view(d[0].size(0), -1)
+            batch = ForwardBatch(
+                output=self.function(*d).view(d[0].size(0), -1),
+                backward=partial(torch.autograd.backward, inputs=grad_wrt),
+            )
 
         if not grad_wrt:
             raise RuntimeError(
@@ -896,9 +896,10 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 "the forward pass."
             )
 
-        backward = partial(torch.autograd.backward, inputs=grad_wrt)
-
-        return output, backward
+        try:
+            yield batch
+        finally:
+            del batch.output, batch.backward
 
     def _hook_savex(self, mod, i):
         self._buffer["xs"][mod] = i[0]
